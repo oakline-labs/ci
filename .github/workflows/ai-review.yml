@@ -1,0 +1,122 @@
+# Shared AI code review. Product repos call it with:
+#   uses: oakline-labs/ci/.github/workflows/ai-review.yml@main
+# The reviewer code is checked out from this repo at a trusted ref, never from the PR.
+name: AI Review (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      reviewer-ref:
+        description: Ref of oakline-labs/ci to run the reviewer from. Pin a commit for reproducibility.
+        type: string
+        default: main
+      model:
+        type: string
+        default: claude-opus-5-6
+      budget-usd:
+        type: string
+        default: "10"
+      deadline-minutes:
+        type: number
+        default: 25
+      max-rounds:
+        type: number
+        default: 15
+    secrets:
+      claude-oauth-token:
+        description: Claude subscription token from `claude setup-token`.
+        required: false
+      anthropic-api-key:
+        description: Pay-as-you-go API key (used only if no subscription token is given).
+        required: false
+
+jobs:
+  review:
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      WORK: /tmp/review
+      REPO_DIR: ${{ github.workspace }}/repo
+      REVIEWER_DIR: ${{ github.workspace }}/reviewer/reviewer
+      GH_TOKEN: ${{ github.token }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      PR_DRAFT: ${{ github.event.pull_request.draft }}
+      MAX_ROUNDS: ${{ inputs.max-rounds }}
+      BUDGET_USD: ${{ inputs.budget-usd }}
+      DEADLINE_MINUTES: ${{ inputs.deadline-minutes }}
+    steps:
+      - name: Check out the pull request head
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          path: repo
+
+      - name: Check out the reviewer (trusted ref)
+        uses: actions/checkout@v5
+        with:
+          repository: oakline-labs/ci
+          ref: ${{ inputs.reviewer-ref }}
+          persist-credentials: false
+          path: reviewer
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Check review credentials
+        env:
+          OAUTH: ${{ secrets.claude-oauth-token }}
+          KEY: ${{ secrets.anthropic-api-key }}
+        run: |
+          if [ -z "$OAUTH" ] && [ -z "$KEY" ]; then
+            echo "::error::No Claude credential. Add the CLAUDE_CODE_OAUTH_TOKEN secret (from 'claude setup-token') to this repository."
+            exit 1
+          fi
+
+      - name: Install pinned Claude Code
+        run: npm install -g --no-audit --no-fund @anthropic-ai/claude-code@2.1.355
+
+      - name: Prepare
+        run: node "$REVIEWER_DIR/controller.mjs" prepare
+
+      - name: Review
+        id: review
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.claude-oauth-token }}
+          ANTHROPIC_API_KEY: ${{ secrets.claude-oauth-token == '' && secrets.anthropic-api-key || '' }}
+          MODEL: ${{ inputs.model }}
+        run: |
+          set -uo pipefail
+          if jq -e '.skip' "$WORK/state.json" > /dev/null; then echo "exit=0" >> "$GITHUB_OUTPUT"; exit 0; fi
+          # Empty home and working directory: no user or project settings, hooks or tool servers load.
+          mkdir -p "$WORK/home" "$WORK/cwd"
+          cd "$WORK/cwd"
+          HOME="$WORK/home" timeout "$((DEADLINE_MINUTES - 3))m" claude -p "$(cat "$WORK/prompt.txt")" \
+            --model "$MODEL" \
+            --permission-mode dontAsk \
+            --tools Read,Grep,Glob \
+            --setting-sources user \
+            --strict-mcp-config \
+            --disallowedTools "Read(//proc/**)" "Read(//etc/**)" "Read(//root/**)" "Read(//home/**)" "Read(~/**)" \
+            --add-dir "$WORK/head" "$WORK/context" \
+            --max-budget-usd "$BUDGET_USD" \
+            --no-session-persistence \
+            --output-format json \
+            --json-schema "$(cat "$REVIEWER_DIR/schema.json")" > "$WORK/out.json"
+          code=$?
+          echo "exit=$code" >> "$GITHUB_OUTPUT"
+          jq -r '"Turns: \(.num_turns // "?") · cost: $\(.total_cost_usd // "?")"' "$WORK/out.json" 2>/dev/null || true
+
+      - name: Decide and post
+        if: always() && steps.review.outcome != 'skipped'
+        env:
+          CLAUDE_EXIT: ${{ steps.review.outputs.exit }}
+        run: node "$REVIEWER_DIR/controller.mjs" finish

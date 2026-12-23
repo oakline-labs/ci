@@ -1,0 +1,55 @@
+# ci
+
+Shared CI building blocks for every oakline-labs project. Fix a step here once and every repo picks it up.
+
+## AI code review
+
+`.github/workflows/ai-review.yml` is a reusable workflow. A repo turns it on with one file:
+
+```yaml
+# .github/workflows/ai-review.yml in the product repo
+name: AI Review
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+concurrency:
+  group: ai-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  ai-review:
+    uses: oakline-labs/ci/.github/workflows/ai-review.yml@main
+    permissions:
+      contents: read
+      pull-requests: write
+    secrets:
+      claude-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+```
+
+How it works:
+
+1. **Prepare** (`reviewer/controller.mjs prepare`): checks the PR is still open at the same commit,
+   writes the patch, the head tree, a manifest of changed / required / skipped files, the PR text,
+   the bot's last 10 reviews and the author's last 30 replies to `/tmp/review`.
+2. **Review**: Claude Code (pinned version) runs read-only (`Read`, `Grep`, `Glob`), with an empty home
+   and working directory so no settings, hooks or tool servers load, a dollar cap and a deadline.
+   Its answer must match `reviewer/schema.json`.
+3. **Decide and post** (`reviewer/controller.mjs finish`): plain code maps paths, checks every required
+   file was read, and picks the verdict:
+   - **APPROVE**: complete, no warnings or criticals. Suggestions never block.
+   - **REQUEST_CHANGES**: at least one warning or critical.
+   - **COMMENT**: incomplete, timed out, failed or draft. Earlier bot approvals are withdrawn.
+
+The review is advisory. It is not a required check. A human merges.
+
+Per repo:
+
+- `.github/ai-review/project.md`: project-specific rules, read from the **base** branch.
+- `.github/code-review-generated`: one glob per line for generated files to skip, read from the base branch.
+- A line containing `claude:ignore` is not flagged.
+- Secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`), or pass `anthropic-api-key` instead.
+
+Each review shows `Round N of 15`. Working rules: fix real warnings and criticals, reply on the PR when a
+finding is wrong (the next round reads replies), push once per round, leave suggestions alone.
+
+Tests: `node --test reviewer/lib.test.mjs`.
