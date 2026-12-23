@@ -76,14 +76,16 @@ export function classifyChanged(changed, generatedPatterns = []) {
   return { required, skipped };
 }
 
-const COMPLETE_LINE = /^<!-- oakline-ai-review:complete sha=([0-9a-f]{40}) base=([0-9a-f]{40})(?: open=([A-Za-z0-9+/=]+))? -->$/;
+const COMPLETE_LINE = /^<!-- oakline-ai-review:complete sha=([0-9a-f]{40}) base=([0-9a-f]{40}) open=([A-Za-z0-9+/=]+) -->$/;
 
 /** The newest earlier review that read everything: { sha, base, openPaths } (base = merge base), or null.
  *  openPaths are the files that still had a warning or critical: the next round must read them again. */
 export function lastComplete(previousBotReviews) {
   for (let i = previousBotReviews.length - 1; i >= 0; i--) {
     const m = COMPLETE_LINE.exec((previousBotReviews[i].body || "").split("\n")[1]?.trim() || "");
-    if (m) return { sha: m[1], base: m[2], openPaths: m[3] ? JSON.parse(Buffer.from(m[3], "base64").toString("utf8")) : [] };
+    if (m) return { sha: m[1], base: m[2], openPaths: JSON.parse(Buffer.from(m[3], "base64").toString("utf8")) };
+    // A later incomplete round that found problems is recorded nowhere else: start over.
+    if (/^- \*\*(warning|critical):/m.test(previousBotReviews[i].body || "")) return null;
   }
   return null;
 }
@@ -92,13 +94,14 @@ export function lastComplete(previousBotReviews) {
  * Delta (only what changed since the last complete review) or full.
  * isAncestor(sha) says whether sha is still in the head's history.
  */
-export function chooseMode({ fullLabel, last, headSha, mergeBase, isAncestor }) {
+export function chooseMode({ fullLabel, last, headSha, mergeBase, isAncestor, requiredPaths }) {
   const full = (why) => ({ mode: "full", since: null, why });
   if (fullLabel) return full("the full-review label is set");
   if (!last) return full("no earlier complete review");
   if (last.sha === headSha) return full("this commit was already reviewed in full");
   if (last.base !== mergeBase) return full("the merge base moved");
   if (!isAncestor(last.sha)) return full("history was rewritten");
+  if (!last.openPaths.every((p) => requiredPaths.includes(p))) return full("an open finding is on a deleted, skipped or reverted file");
   return { mode: "delta", since: last.sha, why: "" };
 }
 
@@ -190,8 +193,8 @@ export function buildBody({ result, review, headSha, baseSha, round, maxRounds, 
   const lines = [MARKER];
   if (result.complete) {
     const paths = [...new Set(result.blocking.map((f) => f.path))];
-    const open = paths.length ? ` open=${Buffer.from(JSON.stringify(paths)).toString("base64")}` : "";
-    lines.push(`${COMPLETE_PREFIX} sha=${headSha} base=${baseSha}${open} -->`);
+    const open = Buffer.from(JSON.stringify(paths)).toString("base64");
+    lines.push(`${COMPLETE_PREFIX} sha=${headSha} base=${baseSha} open=${open} -->`);
   }
   lines.push("## AI Code Review", "");
   lines.push(`Reviewed commit: \`${headSha.slice(0, 12)}\` · Round ${round} of ${maxRounds}`, "");
