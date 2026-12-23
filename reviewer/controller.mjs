@@ -18,7 +18,7 @@ import {
   roundNumber,
   sanitize,
 } from "./lib.mjs";
-import { writeTree } from "./tree.mjs";
+import { splitNulStrict, writeTree } from "./tree.mjs";
 
 const env = process.env;
 const [owner, repo] = (env.GITHUB_REPOSITORY || "/").split("/");
@@ -110,9 +110,10 @@ async function prepare() {
 
   const mergeBase = git(["merge-base", BASE, HEAD]).trim();
   // Name-status with -z: status, path (and a second path for renames/copies).
-  const raw = git(["diff", "--name-status", "-z", "--no-renames", mergeBase, HEAD]).split("\0").filter(Boolean);
+  const raw = splitNulStrict(git(["diff", "--name-status", "-z", "--no-renames", mergeBase, HEAD], { encoding: "buffer" }));
   const changed = [];
   for (let i = 0; i < raw.length; i += 2) changed.push({ status: raw[i][0], path: raw[i + 1] });
+  if (new Set(changed.map((f) => f.path)).size !== changed.length) throw new Error("Duplicate paths in the change list.");
 
   const generated = parseGeneratedList(readFromBase(".github/code-review-generated"));
   const { required, skipped } = classifyChanged(changed, generated);

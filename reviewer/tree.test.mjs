@@ -28,3 +28,9 @@ test("writes every file, ignoring the PR's .gitattributes, symlinks inert", () =
   assert.equal(readFileSync(join(out, "link"), "utf8"), "/etc/passwd");
   assert.ok(lstatSync(join(out, "d", "run.sh")).mode & 0o100);
 });
+
+test("non-UTF-8 names fail closed", async () => {
+  const { splitNulStrict } = await import("./tree.mjs");
+  assert.deepEqual(splitNulStrict(Buffer.from("M\0a.ts\0")), ["M", "a.ts"]);
+  assert.throws(() => splitNulStrict(Buffer.from([0x61, 0xff, 0x00])), /not valid UTF-8/);
+});
