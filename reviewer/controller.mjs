@@ -128,9 +128,10 @@ async function prepare() {
     return out;
   };
   const changed = changedSince(mergeBase);
+  const last = lastComplete(previous);
   const { since, mode, why } = chooseMode({
     fullLabel: (live.labels || []).some((l) => l.name === "full-review"),
-    last: lastComplete(previous),
+    last,
     headSha: HEAD,
     mergeBase,
     isAncestor: (sha) => {
@@ -147,7 +148,7 @@ async function prepare() {
   const generated = parseGeneratedList(readFromBase(".github/code-review-generated"));
   const classified = classifyChanged(changed, generated);
   const { skipped } = classified;
-  const required = deltaPaths ? classified.required.filter((p) => deltaPaths.includes(p)) : classified.required;
+  const required = deltaPaths ? classified.required.filter((p) => deltaPaths.includes(p) || last.openPaths.includes(p)) : classified.required;
   const skipSet = new Set(skipped.map((s) => s.path));
   const patchPaths = changed.filter((f) => !skipSet.has(f.path) || f.status === "D").map((f) => f.path);
 

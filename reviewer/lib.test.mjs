@@ -161,3 +161,9 @@ test("a delta review leaves out old suggestions but keeps warnings", () => {
   assert.equal(r.outOfScope, 1);
   assert.equal(r.verdict, "REQUEST_CHANGES");
 });
+
+test("files with open blocking findings are carried into the next round", () => {
+  const result = { complete: true, verdict: "REQUEST_CHANGES", blocking: [{ path: "a b.js", severity: "warning", line: 1, title: "t", body: "b" }], suggestions: [], dropped: [], missing: [], reasons: [] };
+  const body = buildBody({ result, headSha: "a".repeat(40), baseSha: "b".repeat(40), round: 1, maxRounds: 15, changedCount: 1, requiredCount: 1, skipped: [] });
+  assert.deepEqual(lastComplete([{ body }]).openPaths, ["a b.js"]);
+});

@@ -76,13 +76,14 @@ export function classifyChanged(changed, generatedPatterns = []) {
   return { required, skipped };
 }
 
-const COMPLETE_LINE = /^<!-- oakline-ai-review:complete sha=([0-9a-f]{40}) base=([0-9a-f]{40}) -->$/;
+const COMPLETE_LINE = /^<!-- oakline-ai-review:complete sha=([0-9a-f]{40}) base=([0-9a-f]{40})(?: open=([A-Za-z0-9+/=]+))? -->$/;
 
-/** The newest earlier review that read everything: { sha, base } (base = merge base), or null. */
+/** The newest earlier review that read everything: { sha, base, openPaths } (base = merge base), or null.
+ *  openPaths are the files that still had a warning or critical: the next round must read them again. */
 export function lastComplete(previousBotReviews) {
   for (let i = previousBotReviews.length - 1; i >= 0; i--) {
     const m = COMPLETE_LINE.exec((previousBotReviews[i].body || "").split("\n")[1]?.trim() || "");
-    if (m) return { sha: m[1], base: m[2] };
+    if (m) return { sha: m[1], base: m[2], openPaths: m[3] ? JSON.parse(Buffer.from(m[3], "base64").toString("utf8")) : [] };
   }
   return null;
 }
@@ -187,7 +188,11 @@ function findingLine(f) {
 /** Build the review body that gets posted on the PR. */
 export function buildBody({ result, review, headSha, baseSha, round, maxRounds, changedCount, requiredCount, skipped, draft, cost, scope }) {
   const lines = [MARKER];
-  if (result.complete) lines.push(`${COMPLETE_PREFIX} sha=${headSha} base=${baseSha} -->`);
+  if (result.complete) {
+    const paths = [...new Set(result.blocking.map((f) => f.path))];
+    const open = paths.length ? ` open=${Buffer.from(JSON.stringify(paths)).toString("base64")}` : "";
+    lines.push(`${COMPLETE_PREFIX} sha=${headSha} base=${baseSha}${open} -->`);
+  }
   lines.push("## AI Code Review", "");
   lines.push(`Reviewed commit: \`${headSha.slice(0, 12)}\` · Round ${round} of ${maxRounds}`, "");
 
