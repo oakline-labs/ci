@@ -1,6 +1,7 @@
 // Host adapter for GitHub. The ONLY part with a GitHub token.
 //   node controller.mjs prepare   build the workspace and prompt for the model
 //   node controller.mjs finish    validate the model output, decide, post the review
+//   node controller.mjs withdraw  dismiss every bot approval (the job failed)
 //
 // Env (set by the reusable workflow): GH_TOKEN, GITHUB_REPOSITORY, PR_NUMBER, HEAD_SHA, BASE_SHA,
 // PR_DRAFT, REPO_DIR (PR checkout), WORK (workspace), REVIEWER_DIR, MAX_ROUNDS, BUDGET_USD,
@@ -11,9 +12,11 @@ import { join } from "node:path";
 import {
   BOT_LOGIN,
   buildBody,
+  chooseMode,
   classifyChanged,
   evaluate,
   isBotReview,
+  lastComplete,
   parseGeneratedList,
   roundNumber,
   sanitize,
@@ -108,21 +111,54 @@ async function prepare() {
     return state({ skip: true });
   }
 
+  // An approval of older code must not survive, even if this run later dies.
+  const previous = await botReviews();
+  await dismiss(
+    previous.filter((r) => r.state === "APPROVED" && r.commit_id !== HEAD),
+    "New commits were pushed.",
+  );
+
   const mergeBase = git(["merge-base", BASE, HEAD]).trim();
-  // Name-status with -z: status, path (and a second path for renames/copies).
-  const raw = splitNulStrict(git(["diff", "--name-status", "-z", "--no-renames", mergeBase, HEAD], { encoding: "buffer" }));
-  const changed = [];
-  for (let i = 0; i < raw.length; i += 2) changed.push({ status: raw[i][0], path: raw[i + 1] });
-  if (new Set(changed.map((f) => f.path)).size !== changed.length) throw new Error("Duplicate paths in the change list.");
+  const changedSince = (from) => {
+    // Name-status with -z: status, path.
+    const raw = splitNulStrict(git(["diff", "--name-status", "-z", "--no-renames", from, HEAD], { encoding: "buffer" }));
+    const out = [];
+    for (let i = 0; i < raw.length; i += 2) out.push({ status: raw[i][0], path: raw[i + 1] });
+    if (new Set(out.map((f) => f.path)).size !== out.length) throw new Error("Duplicate paths in the change list.");
+    return out;
+  };
+  const changed = changedSince(mergeBase);
+  const { since, mode, why } = chooseMode({
+    fullLabel: (live.labels || []).some((l) => l.name === "full-review"),
+    last: lastComplete(previous),
+    headSha: HEAD,
+    mergeBase,
+    isAncestor: (sha) => {
+      try {
+        git(["merge-base", "--is-ancestor", sha, HEAD]);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  });
+  const deltaPaths = since ? changedSince(since).map((f) => f.path) : null;
 
   const generated = parseGeneratedList(readFromBase(".github/code-review-generated"));
-  const { required, skipped } = classifyChanged(changed, generated);
+  const classified = classifyChanged(changed, generated);
+  const { skipped } = classified;
+  const required = deltaPaths ? classified.required.filter((p) => deltaPaths.includes(p)) : classified.required;
   const skipSet = new Set(skipped.map((s) => s.path));
   const patchPaths = changed.filter((f) => !skipSet.has(f.path) || f.status === "D").map((f) => f.path);
 
   // Patches go to a file, with lockfiles and generated files left out.
   const diff = patchPaths.length ? git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--text", mergeBase, HEAD, "--", ...patchPaths]) : "";
   writeFileSync(join(CTX, "pr.diff"), diff);
+  if (since) {
+    const paths = patchPaths.filter((p) => deltaPaths.includes(p));
+    const delta = paths.length ? git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--text", since, HEAD, "--", ...paths]) : "";
+    writeFileSync(join(CTX, "delta.diff"), delta);
+  }
 
   // The head tree without .git, so the reviewer can open any file. Written as raw blobs from the
   // object store: `git archive` and `checkout-index` both obey the PR's own .gitattributes
@@ -130,7 +166,6 @@ async function prepare() {
   writeTree(REPO_DIR, HEAD, HEAD_DIR);
 
   // Untrusted context: PR text, earlier bot reviews, the author's replies.
-  const previous = await botReviews();
   const author = live.user.login;
   const issueComments = await ghAll(`/repos/${owner}/${repo}/issues/${PR}/comments`);
   const reviewComments = await ghAll(`/repos/${owner}/${repo}/pulls/${PR}/comments`);
@@ -152,7 +187,7 @@ async function prepare() {
   );
 
   const round = roundNumber(previous);
-  const manifest = { changed, required, skipped, mergeBase, round, maxRounds: MAX_ROUNDS };
+  const manifest = { mode, since, changed, required, skipped, mergeBase, round, maxRounds: MAX_ROUNDS };
   writeFileSync(join(CTX, "manifest.json"), JSON.stringify(manifest, null, 2));
 
   const project = readFromBase(".github/ai-review/project.md");
@@ -165,6 +200,9 @@ async function prepare() {
     `- Today's date: ${today}. Do not call a version or date invalid because it is newer than you expect.`,
     `- Workspace: the head checkout is ${HEAD_DIR}. Context files are in ${CTX}/: manifest.json, pr.diff, pr.md, previous-reviews.md, author-replies.md.`,
     `- ${changed.length} changed file(s); ${required.length} must be read: they are listed under "required" in manifest.json.`,
+    since
+      ? `- DELTA review since ${since.slice(0, 12)}: read ${CTX}/delta.diff and the required files. pr.diff and the head checkout are context. Anchor new findings in what changed since then.`
+      : `- Full review of the whole pull request.`,
     `- Allowances: up to $${env.BUDGET_USD || 10} and about ${env.DEADLINE_MINUTES || 25} minutes, and a context window large enough for these patches. Do not skip, sample or defer a required file. A review that leaves a required file unread cannot approve.`,
     `- Dependencies are not installed. That is not a coverage gap.`,
     `- This is review round ${round} of at most ${MAX_ROUNDS}.`,
@@ -174,8 +212,16 @@ async function prepare() {
   ].join("\n");
   writeFileSync(join(WORK, "prompt.txt"), prompt);
 
-  state({ skip: false, round, changedPaths: changed.map((f) => f.path), required, skipped, draft: env.PR_DRAFT === "true" });
+  const scope = since
+    ? `Delta review since ${since.slice(0, 12)}: ${deltaPaths.length} file(s) changed since the last complete review (${changed.length} in the whole pull request).`
+    : round > 1 ? `Full review: ${why}.` : "";
+  state({ skip: false, round, changedPaths: changed.map((f) => f.path), required, skipped, deltaPaths, mergeBase, scope, draft: env.PR_DRAFT === "true" });
   console.log(`Prepared round ${round}: ${changed.length} changed, ${required.length} required, ${skipped.length} skipped.`);
+}
+
+async function withdraw() {
+  const approvals = (await botReviews()).filter((r) => r.state === "APPROVED");
+  await dismiss(approvals, "The AI review failed. Earlier approval withdrawn.");
 }
 
 async function finish() {
@@ -200,11 +246,11 @@ async function finish() {
     }
   }
   if (!review && !failure) failure = "The reviewer returned no structured result.";
-  if (review && JSON.stringify(review).match(/sk-ant-[A-Za-z0-9_-]{10,}/)) {
+  if (review && JSON.stringify(review).match(/sk-ant-[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9]{30,}/)) {
     throw new Error("Review output looks like it contains a credential. Not posting it.");
   }
 
-  const result = evaluate({ review, changedPaths: s.changedPaths, requiredPaths: s.required, headDir: HEAD_DIR, draft: s.draft, failure });
+  const result = evaluate({ review, changedPaths: s.changedPaths, requiredPaths: s.required, headDir: HEAD_DIR, draft: s.draft, failure, deltaPaths: s.deltaPaths });
 
   // Re-read the PR. If the head moved, a newer run is coming: post nothing.
   const live = await gh(`/repos/${owner}/${repo}/pulls/${PR}`);
@@ -226,7 +272,8 @@ async function finish() {
     result,
     review,
     headSha: HEAD,
-    baseSha: BASE,
+    baseSha: s.mergeBase,
+    scope: s.scope,
     round: s.round,
     maxRounds: MAX_ROUNDS,
     changedCount: s.changedPaths.length,
@@ -255,13 +302,13 @@ const cmd = process.argv[2];
 try {
   if (cmd === "prepare") await prepare();
   else if (cmd === "finish") await finish();
+  else if (cmd === "withdraw") await withdraw();
   else throw new Error(`Unknown command: ${cmd}`);
 } catch (e) {
   // A failure never turns into "no findings": withdraw every bot approval, then fail the job.
   console.log(`::error::${sanitize(e.message)}`);
   try {
-    const approvals = (await botReviews()).filter((r) => r.state === "APPROVED");
-    await dismiss(approvals, "The AI review failed. Earlier approval withdrawn.");
+    await withdraw();
   } catch {
     // Nothing more to do; the job fails below.
   }

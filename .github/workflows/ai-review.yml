@@ -32,7 +32,7 @@ on:
 
 jobs:
   review:
-    if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     permissions:
@@ -42,7 +42,6 @@ jobs:
       WORK: /tmp/review
       REPO_DIR: ${{ github.workspace }}/repo
       REVIEWER_DIR: ${{ github.workspace }}/reviewer/reviewer
-      GH_TOKEN: ${{ github.token }}
       PR_NUMBER: ${{ github.event.pull_request.number }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -85,6 +84,8 @@ jobs:
         run: npm install -g --no-audit --no-fund @anthropic-ai/claude-code@2.1.355
 
       - name: Prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: node "$REVIEWER_DIR/controller.mjs" prepare
 
       - name: Review
@@ -99,24 +100,43 @@ jobs:
           # Empty home and working directory: no user or project settings, hooks or tool servers load.
           mkdir -p "$WORK/home" "$WORK/cwd"
           cd "$WORK/cwd"
-          HOME="$WORK/home" timeout "$((DEADLINE_MINUTES - 3))m" claude -p "$(cat "$WORK/prompt.txt")" \
-            --model "$MODEL" \
-            --permission-mode dontAsk \
+          common=(--model "$MODEL" --permission-mode dontAsk --setting-sources user --strict-mcp-config --no-session-persistence)
+
+          # Pass 1: read-only review that writes prose. 3 minutes are kept back for pass 2.
+          # The stream holds source code (tool results): it is never logged.
+          HOME="$WORK/home" timeout "$((DEADLINE_MINUTES - 3))m" claude -p "$(cat "$WORK/prompt.txt")" "${common[@]}" \
             --tools Read,Grep,Glob \
-            --setting-sources user \
-            --strict-mcp-config \
             --disallowedTools "Read(//proc/**)" "Read(//etc/**)" "Read(//root/**)" "Read(//home/**)" "Read(~/**)" \
             --add-dir "$WORK/head" "$WORK/context" \
             --max-budget-usd "$BUDGET_USD" \
-            --no-session-persistence \
-            --output-format json \
-            --json-schema "$(cat "$REVIEWER_DIR/schema.json")" > "$WORK/out.json"
+            --output-format stream-json --verbose > "$WORK/stream.jsonl"
           code=$?
+          jq -rR 'fromjson? | select(.type=="assistant") | .message.content[]? | select(.type=="text") | .text' "$WORK/stream.jsonl" > "$WORK/report.md"
+          cost1=$(jq -rR 'fromjson? | select(.type=="result") | .total_cost_usd // empty' "$WORK/stream.jsonl" | tail -1)
+
+          # Pass 2: no tools, turns the report into JSON. Also runs after a timeout, so partial findings are posted.
+          if [ -s "$WORK/report.md" ]; then
+            HOME="$WORK/home" timeout 150s claude -p "$(cat "$REVIEWER_DIR/format.md")" "${common[@]}" \
+              --tools "" --effort low --max-budget-usd 1 \
+              --output-format json --json-schema "$(cat "$REVIEWER_DIR/schema.json")" \
+              < "$WORK/report.md" > "$WORK/out.json"
+            code2=$?
+            [ "$code" -eq 0 ] && code=$code2
+            jq --argjson c "${cost1:-0}" '.total_cost_usd = ((.total_cost_usd // 0) + $c)' "$WORK/out.json" > "$WORK/out.tmp" && mv "$WORK/out.tmp" "$WORK/out.json"
+          fi
           echo "exit=$code" >> "$GITHUB_OUTPUT"
-          jq -r '"Turns: \(.num_turns // "?") · cost: $\(.total_cost_usd // "?")"' "$WORK/out.json" 2>/dev/null || true
+          jq -r '"cost: $\(.total_cost_usd // "?")"' "$WORK/out.json" 2>/dev/null || true
 
       - name: Decide and post
         if: always() && steps.review.outcome != 'skipped'
         env:
           CLAUDE_EXIT: ${{ steps.review.outputs.exit }}
+          GH_TOKEN: ${{ github.token }}
         run: node "$REVIEWER_DIR/controller.mjs" finish
+
+      # Setup failures (credentials, install) never reach the controller.
+      - name: Withdraw approvals if the job failed
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node "$REVIEWER_DIR/controller.mjs" withdraw
