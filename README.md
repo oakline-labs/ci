@@ -52,4 +52,4 @@ Per repo:
 Each review shows `Round N of 15`. Working rules: fix real warnings and criticals, reply on the PR when a
 finding is wrong (the next round reads replies), push once per round, leave suggestions alone.
 
-Tests: `node --test reviewer/lib.test.mjs`.
+Tests: `node --test reviewer/lib.test.mjs reviewer/tree.test.mjs`.

@@ -12,7 +12,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - run: node --test reviewer/lib.test.mjs
-      - run: node --check reviewer/controller.mjs
+      - run: node --test reviewer/lib.test.mjs reviewer/tree.test.mjs
+      - run: node --check reviewer/controller.mjs && node --check reviewer/tree.mjs
       - name: Lint workflows (actionlint)
         run: docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.7 -color
