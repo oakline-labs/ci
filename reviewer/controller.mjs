@@ -119,11 +119,17 @@ async function prepare() {
   const patchPaths = changed.filter((f) => !skipSet.has(f.path) || f.status === "D").map((f) => f.path);
 
   // Patches go to a file, with lockfiles and generated files left out.
-  const diff = patchPaths.length ? git(["diff", "--no-color", "--no-ext-diff", mergeBase, HEAD, "--", ...patchPaths]) : "";
+  const diff = patchPaths.length ? git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--text", mergeBase, HEAD, "--", ...patchPaths]) : "";
   writeFileSync(join(CTX, "pr.diff"), diff);
 
-  // The head tree without .git, so the reviewer can open any file.
-  execFileSync("bash", ["-c", `git -C "$1" archive "$2" | tar -x -C "$3"`, "_", REPO_DIR, HEAD, HEAD_DIR]);
+  // The head tree without .git, so the reviewer can open any file. Not `git archive`: that obeys the
+  // PR's own .gitattributes (export-ignore), which would let a PR hide files from the reviewer.
+  const index = join(WORK, "head.index");
+  execFileSync("git", ["read-tree", HEAD], { cwd: REPO_DIR, env: { ...env, GIT_INDEX_FILE: index } });
+  execFileSync("git", ["checkout-index", "--all", "--force", `--prefix=${HEAD_DIR}`], {
+    cwd: REPO_DIR,
+    env: { ...env, GIT_INDEX_FILE: index, GIT_LFS_SKIP_SMUDGE: "1" },
+  });
 
   // Untrusted context: PR text, earlier bot reviews, the author's replies.
   const previous = await botReviews();
