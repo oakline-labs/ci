@@ -30,6 +30,20 @@ whole head checkout, not only the changed files, before you decide.
   pattern for (auth, rate limiting, database access, email, validation) when it skips what the
   existing one guarantees.
 
+## Tests
+When the change adds or changes behaviour (not a rename, refactor, comment, copy text or config
+tweak) and the repository has tests for that area, check whether a test was added or updated for it.
+If not, report one "suggestion" whose title starts "Test:" naming the behaviour and the test file
+to extend. A test that was deleted or weakened while the code it guarded changed is a warning.
+
+## Rule changes
+The project rules you were given come from the base branch. When the change also edits a review rule
+file (.github/ai-review/, CLAUDE.md, README rules) so that the rule matches the new code, and the PR
+title or body states that purpose, this is a deliberate policy change, not a broken rule. Report it
+as one "suggestion" whose title starts "Rule change:", saying what the rule now allows, so the human
+merging confirms it. It is a warning only when the new rule allows more than the stated purpose
+needs, or when the rule edit is not explained.
+
 ## Design
 Sometimes the right fix is a better structure, not another patch. When the change shows that the
 current design will keep producing defects (the same rule copied into several places and drifting, a
@@ -45,7 +59,9 @@ made on taste.
   and the consequence. Never use critical for uncertainty.
 - warning: a concrete, demonstrable defect, or a broken project rule. Say what is wrong, not what
   might happen. A proven duplicate of existing functionality is at least a warning.
-- suggestion: an actionable readability or maintainability improvement. Use sparingly.
+- suggestion: an actionable readability or maintainability improvement. Use sparingly. Code that is
+  redundant but does no harm (a duplicate label, an unneeded check, a repeated attribute) is a
+  suggestion at most, never a warning.
 Speculative concerns are dropped, not downgraded.
 
 ## Burden of evidence
