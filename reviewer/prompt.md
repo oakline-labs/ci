@@ -30,6 +30,16 @@ whole head checkout, not only the changed files, before you decide.
   pattern for (auth, rate limiting, database access, email, validation) when it skips what the
   existing one guarantees.
 
+## Design
+Sometimes the right fix is a better structure, not another patch. When the change shows that the
+current design will keep producing defects (the same rule copied into several places and drifting, a
+shared step every new caller has to remember, one file or function doing unrelated jobs that now
+collide), report one "suggestion" whose title starts "Design:". In the body give: the evidence, with
+paths and lines; the proposed structure, including architecture or infrastructure changes if they are
+needed; what it costs to migrate and what could break; and the smallest first step. The author
+decides. A design suggestion never replaces a warning or critical for a concrete defect, and is not
+made on taste.
+
 ## Severity, by consequence
 - critical: a proven defect that will break behaviour, lose data or leak data. Give the exact line
   and the consequence. Never use critical for uncertainty.
