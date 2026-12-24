@@ -95,37 +95,11 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.claude-oauth-token == '' && secrets.anthropic-api-key || '' }}
           MODEL: ${{ inputs.model }}
         run: |
-          set -uo pipefail
           if jq -e '.skip' "$WORK/state.json" > /dev/null; then echo "exit=0" >> "$GITHUB_OUTPUT"; exit 0; fi
-          # Empty home and working directory: no user or project settings, hooks or tool servers load.
-          mkdir -p "$WORK/home" "$WORK/cwd"
-          cd "$WORK/cwd"
-          common=(--model "$MODEL" --permission-mode dontAsk --setting-sources user --strict-mcp-config --no-session-persistence)
-
-          # Pass 1: read-only review that writes prose. 3 minutes are kept back for pass 2.
-          # The stream holds source code (tool results): it is never logged.
-          HOME="$WORK/home" timeout "$((DEADLINE_MINUTES - 3))m" claude -p "$(cat "$WORK/prompt.txt")" "${common[@]}" \
-            --tools Read,Grep,Glob \
-            --disallowedTools "Read(//proc/**)" "Read(//etc/**)" "Read(//root/**)" "Read(//home/**)" "Read(~/**)" \
-            --add-dir "$WORK/head" "$WORK/context" \
-            --max-budget-usd "$BUDGET_USD" \
-            --output-format stream-json --verbose > "$WORK/stream.jsonl"
-          code=$?
-          jq -rR 'fromjson? | select(.type=="assistant") | .message.content[]? | select(.type=="text") | .text' "$WORK/stream.jsonl" > "$WORK/report.md"
-          cost1=$(jq -rR 'fromjson? | select(.type=="result") | .total_cost_usd // empty' "$WORK/stream.jsonl" | tail -1)
-
-          # Pass 2: no tools, turns the report into JSON. Also runs after a timeout, so partial findings are posted.
-          if [ -s "$WORK/report.md" ]; then
-            HOME="$WORK/home" timeout 150s claude -p "$(cat "$REVIEWER_DIR/format.md")" "${common[@]}" \
-              --tools "" --effort low --max-budget-usd 1 \
-              --output-format json --json-schema "$(cat "$REVIEWER_DIR/schema.json")" \
-              < "$WORK/report.md" > "$WORK/out.json"
-            code2=$?
-            [ "$code" -eq 0 ] && code=$code2
-            jq --argjson c "${cost1:-0}" '.total_cost_usd = ((.total_cost_usd // 0) + $c)' "$WORK/out.json" > "$WORK/out.tmp" && mv "$WORK/out.tmp" "$WORK/out.json"
-          fi
+          # The step shell stops on errors, so capture the code explicitly.
+          code=0
+          bash "$REVIEWER_DIR/run-model.sh" || code=$?
           echo "exit=$code" >> "$GITHUB_OUTPUT"
-          jq -r '"cost: $\(.total_cost_usd // "?")"' "$WORK/out.json" 2>/dev/null || true
 
       - name: Decide and post
         if: always() && steps.review.outcome != 'skipped'
