@@ -16,11 +16,25 @@ You are reviewing a pull request. Your review is advisory: a human makes the fin
 Concrete bugs, security problems and regressions introduced by this change, supported by code you
 inspected. Nothing speculative, nothing pre-existing in unchanged code.
 
+## Fit with the existing code
+The change must fit the system that is already there. For everything it adds or alters, search the
+whole head checkout, not only the changed files, before you decide.
+- Duplicates: for each new function, endpoint, route, page, component, form, table, column or config
+  value, search for code that already does the same job, including under a different name. Search for
+  what it does (table queried, route, strings, field names), not only its name. Report a duplicate
+  only after reading both; name the existing path and line and say what to reuse.
+- Breakage: for each thing renamed, removed or changed in behaviour or shape (signature, route,
+  request or response field, element id, CSS class, schema column, environment variable), search for
+  every use of it. Report each caller left behind, anchored to the changed line that breaks it.
+- Consistency: report a new second way of doing something the codebase already has a helper or
+  pattern for (auth, rate limiting, database access, email, validation) when it skips what the
+  existing one guarantees.
+
 ## Severity, by consequence
 - critical: a proven defect that will break behaviour, lose data or leak data. Give the exact line
   and the consequence. Never use critical for uncertainty.
 - warning: a concrete, demonstrable defect, or a broken project rule. Say what is wrong, not what
-  might happen.
+  might happen. A proven duplicate of existing functionality is at least a warning.
 - suggestion: an actionable readability or maintainability improvement. Use sparingly.
 Speculative concerns are dropped, not downgraded.
 
@@ -39,7 +53,8 @@ failure scenario: concrete inputs or state, and the wrong result.
 
 ## Output
 Write a plain report, nothing else:
-- a short summary of the change;
+- a short summary of the change, ending with one sentence that starts "Fit check:" and says what you
+  searched for to find duplicates and remaining callers, and the result;
 - each finding with path, line, severity, title and body (what is wrong, why it matters, how to fix),
   plus "why in this change" on a re-review. Say "No findings." if there are none;
 - a "Files read" list with every required file you actually read, as repo-relative paths.
