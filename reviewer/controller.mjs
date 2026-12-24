@@ -6,6 +6,8 @@
 // Env (set by the reusable workflow): GH_TOKEN, GITHUB_REPOSITORY, PR_NUMBER, HEAD_SHA, BASE_SHA,
 // PR_DRAFT, REPO_DIR (PR checkout), WORK (workspace), REVIEWER_DIR, MAX_ROUNDS, BUDGET_USD,
 // DEADLINE_MINUTES, CLAUDE_EXIT (finish only).
+// OFFLINE_PR_JSON (scorecard only): path to {"title","body"}; prepare then makes no GitHub calls and
+// treats the change as a first review with no comments.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -33,6 +35,7 @@ const REPO_DIR = env.REPO_DIR;
 const CTX = join(WORK, "context");
 const HEAD_DIR = join(WORK, "head") + "/";
 const MAX_ROUNDS = Number(env.MAX_ROUNDS || 15);
+const OFFLINE = env.OFFLINE_PR_JSON ? JSON.parse(readFileSync(env.OFFLINE_PR_JSON, "utf8")) : null;
 
 async function gh(path, init = {}) {
   const res = await fetch(`https://api.github.com${path}`, {
@@ -84,6 +87,7 @@ function readFromBase(path) {
 const state = (s) => writeFileSync(join(WORK, "state.json"), JSON.stringify(s, null, 2));
 
 async function botReviews() {
+  if (OFFLINE) return [];
   return (await ghAll(`/repos/${owner}/${repo}/pulls/${PR}/reviews`)).filter(isBotReview);
 }
 
@@ -105,7 +109,9 @@ async function prepare() {
   mkdirSync(CTX, { recursive: true });
   mkdirSync(HEAD_DIR, { recursive: true });
 
-  const live = await gh(`/repos/${owner}/${repo}/pulls/${PR}`);
+  const live = OFFLINE
+    ? { state: "open", head: { sha: HEAD }, labels: [], user: { login: "scorecard" }, title: OFFLINE.title, body: OFFLINE.body }
+    : await gh(`/repos/${owner}/${repo}/pulls/${PR}`);
   if (live.state !== "open" || live.head.sha !== HEAD) {
     console.log("PR closed or a newer commit was pushed. A newer run will review it.");
     return state({ skip: true });
@@ -169,8 +175,8 @@ async function prepare() {
 
   // Untrusted context: PR text, earlier bot reviews, the author's replies.
   const author = live.user.login;
-  const issueComments = await ghAll(`/repos/${owner}/${repo}/issues/${PR}/comments`);
-  const reviewComments = await ghAll(`/repos/${owner}/${repo}/pulls/${PR}/comments`);
+  const issueComments = OFFLINE ? [] : await ghAll(`/repos/${owner}/${repo}/issues/${PR}/comments`);
+  const reviewComments = OFFLINE ? [] : await ghAll(`/repos/${owner}/${repo}/pulls/${PR}/comments`);
   const replies = [...issueComments, ...reviewComments]
     .filter((c) => c.user?.login === author)
     .sort((a, b) => a.created_at.localeCompare(b.created_at))

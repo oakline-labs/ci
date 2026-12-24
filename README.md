@@ -56,3 +56,25 @@ Each review shows `Round N of 15`. Working rules: fix real warnings and critical
 finding is wrong (the next round reads replies), push once per round, leave suggestions alone.
 
 Tests: `node --test reviewer/lib.test.mjs reviewer/tree.test.mjs`.
+
+## Scorecard (eval/)
+
+Measures the reviewer on pull requests with known answers, using the same prepare step, prompt and
+model passes as real reviews (`reviewer/run-model.sh`). Nothing is posted.
+
+```bash
+node eval/run.mjs --cases ../.github-private/scorecard --repeat 2          # every case, twice
+node eval/run.mjs --cases ../.github-private/scorecard --only vc-01,vc-h1  # a few cases
+```
+
+Cases contain product code, so they live in the private `oakline-labs/.github-private` repo
+(`scorecard/`), never in this public repo.
+
+- `cases.json`: each case is a real commit range (`base`, `head`) or a base commit plus a patch in
+  `patches/`. `kind: bug` lists the findings that must be raised (file and line span);
+  `kind: healthy` must get no warning or critical.
+- `split: test` cases are printed as totals only. Change the prompt while looking at the `tune` cases,
+  then check that the test totals did not drop.
+- Each run appends its totals to `history.jsonl` next to the cases. Keep a prompt change only if it does not lower
+  the caught count and does not raise wrongly blocked healthy PRs over two runs.
+- Runs locally with your Claude login (`LOCAL_AUTH`), or with `CLAUDE_CODE_OAUTH_TOKEN` set.
