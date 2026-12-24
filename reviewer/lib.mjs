@@ -76,6 +76,35 @@ export function classifyChanged(changed, generatedPatterns = []) {
   return { required, skipped };
 }
 
+const COMPLETE_LINE = /^<!-- oakline-ai-review:complete sha=([0-9a-f]{40}) base=([0-9a-f]{40}) open=([A-Za-z0-9+/=]+) -->$/;
+
+/** The newest earlier review that read everything: { sha, base, openPaths } (base = merge base), or null.
+ *  openPaths are the files that still had a warning or critical: the next round must read them again. */
+export function lastComplete(previousBotReviews) {
+  for (let i = previousBotReviews.length - 1; i >= 0; i--) {
+    const m = COMPLETE_LINE.exec((previousBotReviews[i].body || "").split("\n")[1]?.trim() || "");
+    if (m) return { sha: m[1], base: m[2], openPaths: JSON.parse(Buffer.from(m[3], "base64").toString("utf8")) };
+    // A later incomplete round that found problems is recorded nowhere else: start over.
+    if (/^- \*\*(warning|critical):/m.test(previousBotReviews[i].body || "")) return null;
+  }
+  return null;
+}
+
+/**
+ * Delta (only what changed since the last complete review) or full.
+ * isAncestor(sha) says whether sha is still in the head's history.
+ */
+export function chooseMode({ fullLabel, last, headSha, mergeBase, isAncestor, requiredPaths }) {
+  const full = (why) => ({ mode: "full", since: null, why });
+  if (fullLabel) return full("the full-review label is set");
+  if (!last) return full("no earlier complete review");
+  if (last.sha === headSha) return full("this commit was already reviewed in full");
+  if (last.base !== mergeBase) return full("the merge base moved");
+  if (!isAncestor(last.sha)) return full("history was rewritten");
+  if (!last.openPaths.every((p) => requiredPaths.includes(p))) return full("an open finding is on a deleted, skipped or reverted file");
+  return { mode: "delta", since: last.sha, why: "" };
+}
+
 /** Map a path the model reported back to a repo-relative path. */
 export function normalizePath(p, headDir) {
   let out = String(p || "").trim();
@@ -87,7 +116,7 @@ export function normalizePath(p, headDir) {
  * Decide the outcome in code.
  * review: { summary, findings: [{path,line,severity,title,body,why_in_this_change?}], coverage: { reviewed_paths } } | null
  */
-export function evaluate({ review, changedPaths, requiredPaths, headDir, draft = false, failure = null }) {
+export function evaluate({ review, changedPaths, requiredPaths, headDir, draft = false, failure = null, deltaPaths = null }) {
   const changedSet = new Set(changedPaths);
   const kept = [];
   const dropped = [];
@@ -114,14 +143,19 @@ export function evaluate({ review, changedPaths, requiredPaths, headDir, draft =
 
   const complete = reasons.length === 0;
   const blocking = kept.filter((f) => f.severity === "critical" || f.severity === "warning");
-  const suggestions = kept.filter((f) => f.severity === "suggestion");
+  // In a delta review, suggestions on files untouched since the last review are left out.
+  // Warnings and criticals are always kept.
+  const allSuggestions = kept.filter((f) => f.severity === "suggestion");
+  const deltaSet = deltaPaths && new Set(deltaPaths);
+  const suggestions = deltaSet ? allSuggestions.filter((f) => deltaSet.has(f.path)) : allSuggestions;
+  const outOfScope = allSuggestions.length - suggestions.length;
 
   let verdict;
   if (!complete || draft) verdict = "COMMENT";
   else if (blocking.length) verdict = "REQUEST_CHANGES";
   else verdict = "APPROVE";
 
-  return { verdict, complete, blocking, suggestions, dropped, missing, reasons };
+  return { verdict, complete, blocking, suggestions, outOfScope, dropped, missing, reasons };
 }
 
 /**
@@ -155,11 +189,17 @@ function findingLine(f) {
 }
 
 /** Build the review body that gets posted on the PR. */
-export function buildBody({ result, review, headSha, baseSha, round, maxRounds, changedCount, requiredCount, skipped, draft, cost }) {
+export function buildBody({ result, review, headSha, baseSha, round, maxRounds, changedCount, requiredCount, skipped, draft, cost, scope }) {
   const lines = [MARKER];
-  if (result.complete) lines.push(`${COMPLETE_PREFIX} sha=${headSha} base=${baseSha} -->`);
+  if (result.complete) {
+    const paths = [...new Set(result.blocking.map((f) => f.path))];
+    const open = Buffer.from(JSON.stringify(paths)).toString("base64");
+    lines.push(`${COMPLETE_PREFIX} sha=${headSha} base=${baseSha} open=${open} -->`);
+  }
   lines.push("## AI Code Review", "");
   lines.push(`Reviewed commit: \`${headSha.slice(0, 12)}\` · Round ${round} of ${maxRounds}`, "");
+
+  if (scope) lines.push(sanitize(scope), "");
 
   let status;
   if (draft) status = "Draft review — no approval.";
@@ -186,6 +226,7 @@ export function buildBody({ result, review, headSha, baseSha, round, maxRounds, 
     for (const f of result.suggestions) lines.push(findingLine(f));
     lines.push("");
   }
+  if (result.outOfScope) lines.push(`${result.outOfScope} suggestion(s) outside this delta were left out.`, "");
   if (skipped.length) {
     lines.push(`Skipped (not required): ${skipped.slice(0, 20).map((s) => `${sanitize(s.path)} (${s.reason})`).join(", ")}${skipped.length > 20 ? ", …" : ""}`, "");
   }

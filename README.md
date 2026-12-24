@@ -28,12 +28,15 @@ jobs:
 
 How it works:
 
+0. **Mode**: full the first time, then **delta** (only what changed since the last complete review) unless
+   the `full-review` label is set, the merge base moved or history was rewritten.
 1. **Prepare** (`reviewer/controller.mjs prepare`): checks the PR is still open at the same commit,
    writes the patch, the head tree, a manifest of changed / required / skipped files, the PR text,
    the bot's last 10 reviews and the author's last 30 replies to `/tmp/review`.
 2. **Review**: Claude Code (pinned version) runs read-only (`Read`, `Grep`, `Glob`), with an empty home
    and working directory so no settings, hooks or tool servers load, a dollar cap and a deadline.
-   Its answer must match `reviewer/schema.json`.
+   It writes prose; a second call with no tools turns that into JSON matching `reviewer/schema.json`,
+   so partial findings are still posted after a timeout.
 3. **Decide and post** (`reviewer/controller.mjs finish`): plain code maps paths, checks every required
    file was read, and picks the verdict:
    - **APPROVE**: complete, no warnings or criticals. Suggestions never block.
