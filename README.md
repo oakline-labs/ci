@@ -57,6 +57,31 @@ finding is wrong (the next round reads replies), push once per round, leave sugg
 
 Tests: `node --test reviewer/lib.test.mjs reviewer/tree.test.mjs`.
 
+## Security scans
+
+`.github/workflows/security.yml` is a reusable workflow: Gitleaks over the whole git history and Semgrep
+over the code. A repo turns it on with:
+
+```yaml
+name: Security scans
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  security:
+    uses: oakline-labs/ci/.github/workflows/security.yml@<commit sha>
+    with:
+      semgrep-configs: p/javascript p/typescript p/secrets
+      paths: src
+```
+
+Reviewed, harmless Gitleaks matches (for example a public Supabase publishable key) go in the repo's
+`.gitleaksignore` as fingerprints, with a comment saying why.
+
 ## Scorecard (eval/)
 
 Measures the reviewer on pull requests with known answers, using the same prepare step, prompt and
