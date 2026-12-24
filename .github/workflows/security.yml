@@ -1,0 +1,63 @@
+# Shared security scans. Product repos call it with:
+#   jobs:
+#     security:
+#       uses: oakline-labs/ci/.github/workflows/security.yml@<commit>
+#       with:
+#         semgrep-configs: p/javascript p/typescript p/react p/secrets
+#         paths: src
+# A repo's own .gitleaksignore (fingerprints of reviewed, harmless matches) is respected.
+name: Security scans (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      semgrep-configs:
+        description: Space-separated Semgrep rule packs.
+        type: string
+        default: p/javascript p/typescript p/secrets
+      paths:
+        description: Space-separated paths for Semgrep to scan.
+        type: string
+        default: .
+
+permissions:
+  contents: read
+
+jobs:
+  secrets:
+    name: Secrets in history (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Gitleaks
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSfLo gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tar.gz" | sha256sum -c -
+          tar xzf gitleaks.tar.gz gitleaks
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/gitleaks" git --redact --no-banner .
+
+  code:
+    name: Unsafe code patterns (Semgrep)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install semgrep==1.150.0
+      - name: Semgrep
+        env:
+          CONFIGS: ${{ inputs.semgrep-configs }}
+          PATHS: ${{ inputs.paths }}
+        run: |
+          args=()
+          for c in $CONFIGS; do args+=(--config "$c"); done
+          # shellcheck disable=SC2086
+          semgrep scan "${args[@]}" --metrics=off --error $PATHS
